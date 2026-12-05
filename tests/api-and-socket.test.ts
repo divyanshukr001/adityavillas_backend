@@ -41,7 +41,7 @@ test("ADITYA VILLAS API, Auth, Upload, Persistence, and Socket.IO Real-Time Sync
   const { server, io, store } = await createApp({
     dataDir,
     uploadsDir,
-    corsOrigins: ["*"],
+    corsOrigins: ["http://localhost:3000", "http://127.0.0.1:3000"],
   });
 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -51,7 +51,25 @@ test("ADITYA VILLAS API, Auth, Upload, Persistence, and Socket.IO Real-Time Sync
   let clientSocket: Socket | null = null;
 
   try {
-    // 1. Empty production initial state check
+    // 1. Health, root status, CORS, and empty initial state checks
+    const rootRes = await fetch(`${baseUrl}/`);
+    assert.equal(rootRes.status, 200);
+
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    assert.equal((await healthRes.json()).status, "ok");
+
+    const allowedCorsRes = await fetch(`${baseUrl}/api/state`, {
+      headers: { Origin: "http://localhost:3000" },
+    });
+    assert.equal(allowedCorsRes.status, 200);
+    assert.equal(allowedCorsRes.headers.get("access-control-allow-origin"), "http://localhost:3000");
+
+    const blockedCorsRes = await fetch(`${baseUrl}/api/state`, {
+      headers: { Origin: "https://evil.example.com" },
+    });
+    assert.equal(blockedCorsRes.status, 403);
+
     const initialRes = await fetch(`${baseUrl}/api/state`);
     assert.equal(initialRes.status, 200);
     const initialState = await initialRes.json();
@@ -91,6 +109,17 @@ test("ADITYA VILLAS API, Auth, Upload, Persistence, and Socket.IO Real-Time Sync
     assert.equal(goodLogin.status, 200);
     const { token } = await goodLogin.json();
     assert.ok(typeof token === "string" && token.length > 20);
+
+    const meRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(meRes.status, 200);
+    assert.equal((await meRes.json()).authenticated, true);
+
+    const badMeRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: "Bearer invalid.token.here" },
+    });
+    assert.equal(badMeRes.status, 401);
 
     // 4. Connect Socket.IO customer client and verify snapshot
     clientSocket = createClientSocket(baseUrl, {
@@ -188,11 +217,126 @@ test("ADITYA VILLAS API, Auth, Upload, Persistence, and Socket.IO Real-Time Sync
       body: JSON.stringify({
         contactPhone: "+91 9876543210",
         whatsappNumber: "+91 9876543210",
+        mapUrl: "https://maps.google.com/?q=Aditya+Villas",
+        contactEmail: "concierge@adityavillas.com",
       }),
     });
     assert.equal(patchContentRes.status, 200);
     const liveAfterContent = await contentUpdatedPromise;
     assert.equal(liveAfterContent.content.contactPhone, "+91 9876543210");
+
+    // 8b. Validation checks: reject empty price, javascript: mapUrl, invalid email, empty upload
+    const emptyPriceRes = await fetch(`${baseUrl}/api/owner/rooms/${roomId}`, {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ price: "" }),
+    });
+    assert.equal(emptyPriceRes.status, 400);
+
+    const badMapUrlRes = await fetch(`${baseUrl}/api/owner/content`, {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ mapUrl: "javascript:alert(1)" }),
+    });
+    assert.equal(badMapUrlRes.status, 400);
+
+    const badEmailRes = await fetch(`${baseUrl}/api/owner/content`, {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ contactEmail: "not-an-email" }),
+    });
+    assert.equal(badEmailRes.status, 400);
+
+    const emptyUploadRes = await fetch(`${baseUrl}/api/owner/upload`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: new FormData(),
+    });
+    assert.equal(emptyUploadRes.status, 400);
+
+    // 8c. Public /api/rooms/:id and unpublished room filtering
+    const pubRoomRes = await fetch(`${baseUrl}/api/rooms/${roomId}`);
+    assert.equal(pubRoomRes.status, 200);
+
+    const draftRoomRes = await fetch(`${baseUrl}/api/owner/rooms`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Hidden Draft", price: 5000, isPublished: false }),
+    });
+    assert.equal(draftRoomRes.status, 201);
+    const draftRoomId = (await draftRoomRes.json()).room.id as string;
+
+    const hiddenPublicLookup = await fetch(`${baseUrl}/api/rooms/${draftRoomId}`);
+    assert.equal(hiddenPublicLookup.status, 404);
+
+    const publicStateCheck = await (await fetch(`${baseUrl}/api/state`)).json();
+    assert.equal(publicStateCheck.rooms.length, 1);
+
+    const ownerStateCheck = await (
+      await fetch(`${baseUrl}/api/owner/state`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+    ).json();
+    assert.equal(ownerStateCheck.rooms.length, 2);
+
+    await fetch(`${baseUrl}/api/owner/rooms/${draftRoomId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+
+    // 8d. Gallery, Offers, and Facilities CRUD
+    const galleryRes = await fetch(`${baseUrl}/api/owner/gallery`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ imageUrl: "https://example.com/pool.jpg", title: "Pool", category: "Pool" }),
+    });
+    assert.equal(galleryRes.status, 201);
+    const galleryId = (await galleryRes.json()).item.id as string;
+    const galleryPatch = await fetch(`${baseUrl}/api/owner/gallery/${galleryId}`, {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ caption: "Sunset view" }),
+    });
+    assert.equal(galleryPatch.status, 200);
+    const galleryDel = await fetch(`${baseUrl}/api/owner/gallery/${galleryId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(galleryDel.status, 200);
+
+    const offerRes = await fetch(`${baseUrl}/api/owner/offers`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Monsoon Offer", isActive: true }),
+    });
+    assert.equal(offerRes.status, 201);
+    const offerId = (await offerRes.json()).offer.id as string;
+    assert.equal(
+      (
+        await fetch(`${baseUrl}/api/owner/offers/${offerId}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}` },
+        })
+      ).status,
+      200
+    );
+
+    const facRes = await fetch(`${baseUrl}/api/owner/facilities`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Infinity Pool", icon: "waves" }),
+    });
+    assert.equal(facRes.status, 201);
+    const facId = (await facRes.json()).facility.id as string;
+    assert.equal(
+      (
+        await fetch(`${baseUrl}/api/owner/facilities/${facId}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}` },
+        })
+      ).status,
+      200
+    );
 
     // 9. Verify JSON persistence by loading a fresh SiteStore from the same dataDir
     const reloadedStore = new SiteStore(dataDir);

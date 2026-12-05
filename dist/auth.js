@@ -72,6 +72,12 @@ const MAX_LOGIN_ATTEMPTS = 10;
 const WINDOW_MS = 15 * 60 * 1000;
 export function checkLoginRateLimit(ip) {
     const now = Date.now();
+    // Prune expired entries to keep memory bounded
+    for (const [key, value] of loginAttempts.entries()) {
+        if (now > value.resetAt) {
+            loginAttempts.delete(key);
+        }
+    }
     const entry = loginAttempts.get(ip);
     if (!entry || now > entry.resetAt) {
         loginAttempts.set(ip, { count: 1, resetAt: now + WINDOW_MS });

@@ -14,7 +14,21 @@ import { createOwnerRouter } from "./routes/owner.js";
 export async function createApp(options) {
     const dataDir = options?.dataDir || config.dataDir;
     const uploadsDir = options?.uploadsDir || config.uploadsDir;
-    const allowedOrigins = options?.corsOrigins || config.corsOrigins;
+    const allowedOrigins = (options?.corsOrigins || config.corsOrigins).map((o) => o.trim().replace(/\/+$/, ""));
+    const checkCorsOrigin = (origin, callback) => {
+        if (!origin) {
+            callback(null, true);
+            return;
+        }
+        const normalized = origin.trim().replace(/\/+$/, "");
+        if (allowedOrigins.includes(normalized) || allowedOrigins.includes("*")) {
+            callback(null, true);
+            return;
+        }
+        const err = new Error(`Origin ${origin} not allowed by CORS`);
+        err.status = 403;
+        callback(err);
+    };
     await fs.mkdir(uploadsDir, { recursive: true });
     const store = new SiteStore(dataDir);
     await store.init();
@@ -23,7 +37,7 @@ export async function createApp(options) {
     const server = http.createServer(app);
     const io = new SocketIOServer(server, {
         cors: {
-            origin: allowedOrigins,
+            origin: checkCorsOrigin,
             methods: ["GET", "POST"],
         },
         pingInterval: 25000,
@@ -33,14 +47,7 @@ export async function createApp(options) {
         crossOriginResourcePolicy: { policy: "cross-origin" },
     }));
     app.use(cors({
-        origin: (origin, callback) => {
-            // Allow server-to-server calls (no Origin header) and whitelisted frontend origins
-            if (!origin || allowedOrigins.includes(origin) || allowedOrigins.includes("*")) {
-                callback(null, true);
-                return;
-            }
-            callback(new Error(`Origin ${origin} not allowed by CORS`));
-        },
+        origin: checkCorsOrigin,
         credentials: false,
     }));
     app.use(express.json({ limit: "2mb" }));
@@ -59,8 +66,8 @@ export async function createApp(options) {
             },
         });
     });
-    app.use("/api", createPublicRouter(store));
     app.use("/api/auth", createAuthRouter());
+    app.use("/api", createPublicRouter(store));
     app.use("/api/owner", createOwnerRouter(store, io, uploadsDir));
     // Error handler for static/multer/cors errors
     app.use((err, _req, res, _next) => {

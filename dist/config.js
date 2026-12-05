@@ -24,13 +24,31 @@ if (isProd) {
         throw new Error("OWNER_PASSWORD or OWNER_PASSWORD_HASH must be configured in production.");
     }
 }
+function parseCorsOrigins(raw) {
+    const input = (raw || "http://localhost:3000").trim();
+    if (!input)
+        return ["http://localhost:3000"];
+    let items;
+    if (input.startsWith("[")) {
+        try {
+            const parsed = JSON.parse(input);
+            items = Array.isArray(parsed) ? parsed.map(String) : input.split(",");
+        }
+        catch {
+            items = input.split(",");
+        }
+    }
+    else {
+        items = input.split(",");
+    }
+    return items
+        .map((o) => o.trim().replace(/\/+$/, ""))
+        .filter(Boolean);
+}
 export const config = {
     isProd,
     port: Number.parseInt(process.env.PORT || "4000", 10) || 4000,
-    corsOrigins: (process.env.CORS_ORIGINS || "http://localhost:3000")
-        .split(",")
-        .map((o) => o.trim())
-        .filter(Boolean),
+    corsOrigins: parseCorsOrigins(process.env.CORS_ORIGINS),
     dataDir: resolveDir(process.env.DATA_DIR, "data"),
     uploadsDir: resolveDir(process.env.UPLOADS_DIR, "uploads"),
     ownerUsername,

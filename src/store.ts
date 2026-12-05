@@ -102,16 +102,35 @@ export class SiteStore {
   private async persist(): Promise<void> {
     const payload = JSON.stringify(this.state, null, 2);
     const tmpPath = `${this.filePath}.tmp`;
-    this.writeQueue = this.writeQueue.then(async () => {
+    const runWrite = async () => {
       await fs.mkdir(path.dirname(this.filePath), { recursive: true });
       await fs.writeFile(tmpPath, payload, "utf-8");
       await fs.rename(tmpPath, this.filePath);
-    });
-    await this.writeQueue;
+    };
+    const next = this.writeQueue.catch(() => {}).then(runWrite);
+    this.writeQueue = next.catch(() => {});
+    await next;
+  }
+
+  private async commitMutation<T>(mutate: () => T): Promise<T> {
+    const snapshot = structuredClone(this.state);
+    try {
+      const result = mutate();
+      this.bumpVersion();
+      await this.persist();
+      return result;
+    } catch (err) {
+      this.state = snapshot;
+      throw err;
+    }
   }
 
   private bumpVersion(): void {
     this.state.version += 1;
+  }
+
+  getVersion(): number {
+    return this.state.version;
   }
 
   getFullState(): SiteState {
@@ -138,211 +157,211 @@ export class SiteStore {
   }
 
   async createRoom(input: Omit<Room, "id" | "updatedAt" | "displayOrder">): Promise<Room> {
-    const nextOrder =
-      this.state.rooms.reduce((max, r) => Math.max(max, r.displayOrder), -1) + 1;
-    const room: Room = {
-      ...input,
-      id: crypto.randomUUID(),
-      displayOrder: nextOrder,
-      updatedAt: new Date().toISOString(),
-    };
-    this.state.rooms.push(room);
-    this.bumpVersion();
-    await this.persist();
-    return structuredClone(room);
+    return this.commitMutation(() => {
+      const nextOrder =
+        this.state.rooms.reduce((max, r) => Math.max(max, r.displayOrder), -1) + 1;
+      const room: Room = {
+        ...input,
+        id: crypto.randomUUID(),
+        displayOrder: nextOrder,
+        updatedAt: new Date().toISOString(),
+      };
+      this.state.rooms.push(room);
+      return structuredClone(room);
+    });
   }
 
   async updateRoom(
     id: string,
     patch: Partial<Omit<Room, "id" | "updatedAt">>
   ): Promise<{ room: Room; removedPhotos: string[] } | null> {
-    const idx = this.state.rooms.findIndex((r) => r.id === id);
-    if (idx === -1) return null;
-    const prev = this.state.rooms[idx];
-    const nextPhotos = patch.photos !== undefined ? patch.photos : prev.photos;
-    const removedPhotos = prev.photos.filter((p) => !nextPhotos.includes(p));
+    if (!this.state.rooms.some((r) => r.id === id)) return null;
+    return this.commitMutation(() => {
+      const idx = this.state.rooms.findIndex((r) => r.id === id);
+      const prev = this.state.rooms[idx];
+      const nextPhotos = patch.photos !== undefined ? patch.photos : prev.photos;
+      const removedPhotos = prev.photos.filter((p) => !nextPhotos.includes(p));
 
-    const updated: Room = {
-      ...prev,
-      ...patch,
-      id: prev.id,
-      updatedAt: new Date().toISOString(),
-    };
-    this.state.rooms[idx] = updated;
-    this.bumpVersion();
-    await this.persist();
-    return { room: structuredClone(updated), removedPhotos };
+      const updated: Room = {
+        ...prev,
+        ...patch,
+        id: prev.id,
+        updatedAt: new Date().toISOString(),
+      };
+      this.state.rooms[idx] = updated;
+      return { room: structuredClone(updated), removedPhotos };
+    });
   }
 
   async deleteRoom(id: string): Promise<{ deleted: Room; removedPhotos: string[] } | null> {
-    const idx = this.state.rooms.findIndex((r) => r.id === id);
-    if (idx === -1) return null;
-    const [deleted] = this.state.rooms.splice(idx, 1);
-    this.bumpVersion();
-    await this.persist();
-    return { deleted: structuredClone(deleted), removedPhotos: deleted.photos };
+    if (!this.state.rooms.some((r) => r.id === id)) return null;
+    return this.commitMutation(() => {
+      const idx = this.state.rooms.findIndex((r) => r.id === id);
+      const [deleted] = this.state.rooms.splice(idx, 1);
+      return { deleted: structuredClone(deleted), removedPhotos: deleted.photos };
+    });
   }
 
   async addGalleryItem(
     input: Omit<GalleryItem, "id" | "createdAt" | "displayOrder">
   ): Promise<GalleryItem> {
-    const nextOrder =
-      this.state.gallery.reduce((max, g) => Math.max(max, g.displayOrder), -1) + 1;
-    const item: GalleryItem = {
-      ...input,
-      id: crypto.randomUUID(),
-      displayOrder: nextOrder,
-      createdAt: new Date().toISOString(),
-    };
-    this.state.gallery.push(item);
-    this.bumpVersion();
-    await this.persist();
-    return structuredClone(item);
+    return this.commitMutation(() => {
+      const nextOrder =
+        this.state.gallery.reduce((max, g) => Math.max(max, g.displayOrder), -1) + 1;
+      const item: GalleryItem = {
+        ...input,
+        id: crypto.randomUUID(),
+        displayOrder: nextOrder,
+        createdAt: new Date().toISOString(),
+      };
+      this.state.gallery.push(item);
+      return structuredClone(item);
+    });
   }
 
   async updateGalleryItem(
     id: string,
     patch: Partial<Omit<GalleryItem, "id" | "createdAt">>
   ): Promise<{ item: GalleryItem; removedImage: string | null } | null> {
-    const idx = this.state.gallery.findIndex((g) => g.id === id);
-    if (idx === -1) return null;
-    const prev = this.state.gallery[idx];
-    const removedImage =
-      patch.imageUrl && patch.imageUrl !== prev.imageUrl ? prev.imageUrl : null;
-    const updated: GalleryItem = {
-      ...prev,
-      ...patch,
-      id: prev.id,
-      createdAt: prev.createdAt,
-    };
-    this.state.gallery[idx] = updated;
-    this.bumpVersion();
-    await this.persist();
-    return { item: structuredClone(updated), removedImage };
+    if (!this.state.gallery.some((g) => g.id === id)) return null;
+    return this.commitMutation(() => {
+      const idx = this.state.gallery.findIndex((g) => g.id === id);
+      const prev = this.state.gallery[idx];
+      const removedImage =
+        patch.imageUrl && patch.imageUrl !== prev.imageUrl ? prev.imageUrl : null;
+      const updated: GalleryItem = {
+        ...prev,
+        ...patch,
+        id: prev.id,
+        createdAt: prev.createdAt,
+      };
+      this.state.gallery[idx] = updated;
+      return { item: structuredClone(updated), removedImage };
+    });
   }
 
   async deleteGalleryItem(id: string): Promise<GalleryItem | null> {
-    const idx = this.state.gallery.findIndex((g) => g.id === id);
-    if (idx === -1) return null;
-    const [deleted] = this.state.gallery.splice(idx, 1);
-    this.bumpVersion();
-    await this.persist();
-    return structuredClone(deleted);
+    if (!this.state.gallery.some((g) => g.id === id)) return null;
+    return this.commitMutation(() => {
+      const idx = this.state.gallery.findIndex((g) => g.id === id);
+      const [deleted] = this.state.gallery.splice(idx, 1);
+      return structuredClone(deleted);
+    });
   }
 
   async createOffer(input: Omit<Offer, "id" | "createdAt">): Promise<Offer> {
-    const offer: Offer = {
-      ...input,
-      id: crypto.randomUUID(),
-      createdAt: new Date().toISOString(),
-    };
-    this.state.offers.unshift(offer);
-    this.bumpVersion();
-    await this.persist();
-    return structuredClone(offer);
+    return this.commitMutation(() => {
+      const offer: Offer = {
+        ...input,
+        id: crypto.randomUUID(),
+        createdAt: new Date().toISOString(),
+      };
+      this.state.offers.unshift(offer);
+      return structuredClone(offer);
+    });
   }
 
   async updateOffer(
     id: string,
     patch: Partial<Omit<Offer, "id" | "createdAt">>
   ): Promise<Offer | null> {
-    const idx = this.state.offers.findIndex((o) => o.id === id);
-    if (idx === -1) return null;
-    const updated: Offer = {
-      ...this.state.offers[idx],
-      ...patch,
-      id,
-    };
-    this.state.offers[idx] = updated;
-    this.bumpVersion();
-    await this.persist();
-    return structuredClone(updated);
+    if (!this.state.offers.some((o) => o.id === id)) return null;
+    return this.commitMutation(() => {
+      const idx = this.state.offers.findIndex((o) => o.id === id);
+      const updated: Offer = {
+        ...this.state.offers[idx],
+        ...patch,
+        id,
+      };
+      this.state.offers[idx] = updated;
+      return structuredClone(updated);
+    });
   }
 
   async deleteOffer(id: string): Promise<boolean> {
-    const idx = this.state.offers.findIndex((o) => o.id === id);
-    if (idx === -1) return false;
-    this.state.offers.splice(idx, 1);
-    this.bumpVersion();
-    await this.persist();
-    return true;
+    if (!this.state.offers.some((o) => o.id === id)) return false;
+    return this.commitMutation(() => {
+      const idx = this.state.offers.findIndex((o) => o.id === id);
+      this.state.offers.splice(idx, 1);
+      return true;
+    });
   }
 
   async createFacility(
     input: Omit<FacilityItem, "id" | "displayOrder">
   ): Promise<FacilityItem> {
-    const nextOrder =
-      this.state.facilities.reduce((max, f) => Math.max(max, f.displayOrder), -1) + 1;
-    const item: FacilityItem = {
-      ...input,
-      id: crypto.randomUUID(),
-      displayOrder: nextOrder,
-    };
-    this.state.facilities.push(item);
-    this.bumpVersion();
-    await this.persist();
-    return structuredClone(item);
+    return this.commitMutation(() => {
+      const nextOrder =
+        this.state.facilities.reduce((max, f) => Math.max(max, f.displayOrder), -1) + 1;
+      const item: FacilityItem = {
+        ...input,
+        id: crypto.randomUUID(),
+        displayOrder: nextOrder,
+      };
+      this.state.facilities.push(item);
+      return structuredClone(item);
+    });
   }
 
   async updateFacility(
     id: string,
     patch: Partial<Omit<FacilityItem, "id">>
   ): Promise<{ item: FacilityItem; removedImage: string | null } | null> {
-    const idx = this.state.facilities.findIndex((f) => f.id === id);
-    if (idx === -1) return null;
-    const prev = this.state.facilities[idx];
-    const removedImage =
-      patch.imageUrl !== undefined && patch.imageUrl !== prev.imageUrl && prev.imageUrl
-        ? prev.imageUrl
-        : null;
-    const updated: FacilityItem = {
-      ...prev,
-      ...patch,
-      id,
-    };
-    this.state.facilities[idx] = updated;
-    this.bumpVersion();
-    await this.persist();
-    return { item: structuredClone(updated), removedImage };
+    if (!this.state.facilities.some((f) => f.id === id)) return null;
+    return this.commitMutation(() => {
+      const idx = this.state.facilities.findIndex((f) => f.id === id);
+      const prev = this.state.facilities[idx];
+      const removedImage =
+        patch.imageUrl !== undefined && patch.imageUrl !== prev.imageUrl && prev.imageUrl
+          ? prev.imageUrl
+          : null;
+      const updated: FacilityItem = {
+        ...prev,
+        ...patch,
+        id,
+      };
+      this.state.facilities[idx] = updated;
+      return { item: structuredClone(updated), removedImage };
+    });
   }
 
   async deleteFacility(id: string): Promise<FacilityItem | null> {
-    const idx = this.state.facilities.findIndex((f) => f.id === id);
-    if (idx === -1) return null;
-    const [deleted] = this.state.facilities.splice(idx, 1);
-    this.bumpVersion();
-    await this.persist();
-    return structuredClone(deleted);
+    if (!this.state.facilities.some((f) => f.id === id)) return null;
+    return this.commitMutation(() => {
+      const idx = this.state.facilities.findIndex((f) => f.id === id);
+      const [deleted] = this.state.facilities.splice(idx, 1);
+      return structuredClone(deleted);
+    });
   }
 
   async updateContent(
     patch: Partial<Omit<SiteContent, "updatedAt">>
   ): Promise<{ content: SiteContent; removedImages: string[] }> {
-    const prev = this.state.content;
-    const removedImages: string[] = [];
-    if (
-      patch.heroImageUrl !== undefined &&
-      patch.heroImageUrl !== prev.heroImageUrl &&
-      prev.heroImageUrl
-    ) {
-      removedImages.push(prev.heroImageUrl);
-    }
-    if (
-      patch.aboutImageUrl !== undefined &&
-      patch.aboutImageUrl !== prev.aboutImageUrl &&
-      prev.aboutImageUrl
-    ) {
-      removedImages.push(prev.aboutImageUrl);
-    }
+    return this.commitMutation(() => {
+      const prev = this.state.content;
+      const removedImages: string[] = [];
+      if (
+        patch.heroImageUrl !== undefined &&
+        patch.heroImageUrl !== prev.heroImageUrl &&
+        prev.heroImageUrl
+      ) {
+        removedImages.push(prev.heroImageUrl);
+      }
+      if (
+        patch.aboutImageUrl !== undefined &&
+        patch.aboutImageUrl !== prev.aboutImageUrl &&
+        prev.aboutImageUrl
+      ) {
+        removedImages.push(prev.aboutImageUrl);
+      }
 
-    this.state.content = {
-      ...prev,
-      ...patch,
-      updatedAt: new Date().toISOString(),
-    };
-    this.bumpVersion();
-    await this.persist();
-    return { content: structuredClone(this.state.content), removedImages };
+      this.state.content = {
+        ...prev,
+        ...patch,
+        updatedAt: new Date().toISOString(),
+      };
+      return { content: structuredClone(this.state.content), removedImages };
+    });
   }
 
   /**

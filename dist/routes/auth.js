@@ -8,17 +8,20 @@ const loginSchema = z.object({
 export function createAuthRouter() {
     const router = Router();
     router.post("/login", (req, res) => {
-        const clientIp = req.ip || req.socket.remoteAddress || "unknown";
-        const rate = checkLoginRateLimit(clientIp);
-        if (!rate.allowed) {
-            res.status(429).json({
-                error: `Too many login attempts. Please try again in ${rate.retryAfterSec} seconds.`,
-            });
-            return;
-        }
         const parsed = loginSchema.safeParse(req.body);
         if (!parsed.success) {
             res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid credentials format" });
+            return;
+        }
+        const clientIp = req.ip || req.socket.remoteAddress || "unknown";
+        const rate = checkLoginRateLimit(clientIp);
+        if (!rate.allowed) {
+            if (rate.retryAfterSec) {
+                res.setHeader("Retry-After", String(rate.retryAfterSec));
+            }
+            res.status(429).json({
+                error: `Too many login attempts. Please try again in ${rate.retryAfterSec} seconds.`,
+            });
             return;
         }
         const { username, password } = parsed.data;

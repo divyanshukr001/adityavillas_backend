@@ -2,10 +2,11 @@ import { Router } from "express";
 export function createPublicRouter(store) {
     const router = Router();
     router.get("/health", (_req, res) => {
+        res.setHeader("Cache-Control", "no-store");
         res.json({
             status: "ok",
             service: "aditya-villas-backend",
-            version: store.getPublicState().version,
+            version: store.getVersion(),
             timestamp: new Date().toISOString(),
         });
     });
