@@ -72,6 +72,25 @@ export function createDefaultState(): SiteState {
   };
 }
 
+function canonicalEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null || typeof a !== "object") {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, idx) => canonicalEqual(item, b[idx]));
+  }
+  const aObj = a as Record<string, unknown>;
+  const bObj = b as Record<string, unknown>;
+  const keysA = Object.keys(aObj);
+  const keysB = Object.keys(bObj);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every(
+    (k) => Object.prototype.hasOwnProperty.call(bObj, k) && canonicalEqual(aObj[k], bObj[k])
+  );
+}
+
 export interface SiteStoreOptions {
   dataDir?: string;
   databaseUrl?: string;
@@ -321,7 +340,7 @@ export class SiteStore {
   async updateRoom(
     id: string,
     patch: Partial<Omit<Room, "id" | "updatedAt">>
-  ): Promise<{ room: Room; removedPhotos: string[] } | null> {
+  ): Promise<{ room: Room; removedPhotos: string[]; changed: boolean } | null> {
     if (this.pool) {
       const outcome = await withTransaction(this.pool, async (client) => {
         const existingRes = await client.query("SELECT * FROM rooms WHERE id = $1 FOR UPDATE", [id]);
@@ -329,10 +348,17 @@ export class SiteStore {
         const prev = mapRoomRow(existingRes.rows[0]);
         const nextPhotos = patch.photos !== undefined ? patch.photos : prev.photos;
         const removedPhotos = prev.photos.filter((p) => !nextPhotos.includes(p));
-        const merged: Room = {
+        const comparableMerged: Room = {
           ...prev,
           ...patch,
           id: prev.id,
+          updatedAt: prev.updatedAt,
+        };
+        if (canonicalEqual(prev, comparableMerged)) {
+          return { room: prev, removedPhotos: [] as string[], version: this.state.version, changed: false };
+        }
+        const merged: Room = {
+          ...comparableMerged,
           updatedAt: new Date().toISOString(),
         };
         const updRes = await client.query(
@@ -363,17 +389,35 @@ export class SiteStore {
           ]
         );
         const version = await this.bumpDbVersion(client);
-        return { room: mapRoomRow(updRes.rows[0]), removedPhotos, version };
+        return { room: mapRoomRow(updRes.rows[0]), removedPhotos, version, changed: true };
       });
       if (!outcome) return null;
+      if (!outcome.changed) {
+        return { room: structuredClone(outcome.room), removedPhotos: [], changed: false };
+      }
       const idx = this.state.rooms.findIndex((r) => r.id === id);
       if (idx >= 0) this.state.rooms[idx] = outcome.room;
       else this.state.rooms.push(outcome.room);
       this.state.version = outcome.version;
-      return { room: structuredClone(outcome.room), removedPhotos: outcome.removedPhotos };
+      return {
+        room: structuredClone(outcome.room),
+        removedPhotos: outcome.removedPhotos,
+        changed: true,
+      };
     }
 
-    if (!this.state.rooms.some((r) => r.id === id)) return null;
+    const existing = this.state.rooms.find((r) => r.id === id);
+    if (!existing) return null;
+    const comparableUpdated: Room = {
+      ...existing,
+      ...patch,
+      id: existing.id,
+      updatedAt: existing.updatedAt,
+    };
+    if (canonicalEqual(existing, comparableUpdated)) {
+      return { room: structuredClone(existing), removedPhotos: [], changed: false };
+    }
+
     return this.commitFileMutation(() => {
       const idx = this.state.rooms.findIndex((r) => r.id === id);
       const prev = this.state.rooms[idx];
@@ -387,7 +431,7 @@ export class SiteStore {
         updatedAt: new Date().toISOString(),
       };
       this.state.rooms[idx] = updated;
-      return { room: structuredClone(updated), removedPhotos };
+      return { room: structuredClone(updated), removedPhotos, changed: true };
     });
   }
 
@@ -456,7 +500,7 @@ export class SiteStore {
   async updateGalleryItem(
     id: string,
     patch: Partial<Omit<GalleryItem, "id" | "createdAt">>
-  ): Promise<{ item: GalleryItem; removedImage: string | null } | null> {
+  ): Promise<{ item: GalleryItem; removedImage: string | null; changed: boolean } | null> {
     if (this.pool) {
       const outcome = await withTransaction(this.pool, async (client) => {
         const existingRes = await client.query("SELECT * FROM gallery WHERE id = $1 FOR UPDATE", [id]);
@@ -470,6 +514,9 @@ export class SiteStore {
           id: prev.id,
           createdAt: prev.createdAt,
         };
+        if (canonicalEqual(prev, merged)) {
+          return { item: prev, removedImage: null as string | null, version: this.state.version, changed: false };
+        }
         const updRes = await client.query(
           `UPDATE gallery SET image_url = $2, title = $3, category = $4, caption = $5, display_order = $6
            WHERE id = $1
@@ -477,17 +524,30 @@ export class SiteStore {
           [merged.id, merged.imageUrl, merged.title, merged.category, merged.caption, merged.displayOrder]
         );
         const version = await this.bumpDbVersion(client);
-        return { item: mapGalleryRow(updRes.rows[0]), removedImage, version };
+        return { item: mapGalleryRow(updRes.rows[0]), removedImage, version, changed: true };
       });
       if (!outcome) return null;
+      if (!outcome.changed) {
+        return { item: structuredClone(outcome.item), removedImage: null, changed: false };
+      }
       const idx = this.state.gallery.findIndex((g) => g.id === id);
       if (idx >= 0) this.state.gallery[idx] = outcome.item;
       else this.state.gallery.push(outcome.item);
       this.state.version = outcome.version;
-      return { item: structuredClone(outcome.item), removedImage: outcome.removedImage };
+      return { item: structuredClone(outcome.item), removedImage: outcome.removedImage, changed: true };
     }
 
-    if (!this.state.gallery.some((g) => g.id === id)) return null;
+    const existing = this.state.gallery.find((g) => g.id === id);
+    if (!existing) return null;
+    const comparableUpdated: GalleryItem = {
+      ...existing,
+      ...patch,
+      id: existing.id,
+      createdAt: existing.createdAt,
+    };
+    if (canonicalEqual(existing, comparableUpdated)) {
+      return { item: structuredClone(existing), removedImage: null, changed: false };
+    }
     return this.commitFileMutation(() => {
       const idx = this.state.gallery.findIndex((g) => g.id === id);
       const prev = this.state.gallery[idx];
@@ -500,7 +560,7 @@ export class SiteStore {
         createdAt: prev.createdAt,
       };
       this.state.gallery[idx] = updated;
-      return { item: structuredClone(updated), removedImage };
+      return { item: structuredClone(updated), removedImage, changed: true };
     });
   }
 
@@ -560,13 +620,16 @@ export class SiteStore {
   async updateOffer(
     id: string,
     patch: Partial<Omit<Offer, "id" | "createdAt">>
-  ): Promise<Offer | null> {
+  ): Promise<{ offer: Offer; changed: boolean } | null> {
     if (this.pool) {
       const outcome = await withTransaction(this.pool, async (client) => {
         const existingRes = await client.query("SELECT * FROM offers WHERE id = $1 FOR UPDATE", [id]);
         if (!existingRes.rows[0]) return null;
         const prev = mapOfferRow(existingRes.rows[0]);
         const merged: Offer = { ...prev, ...patch, id };
+        if (canonicalEqual(prev, merged)) {
+          return { offer: prev, version: this.state.version, changed: false };
+        }
         const updRes = await client.query(
           `UPDATE offers SET badge = $2, title = $3, description = $4, valid_until = $5, is_active = $6
            WHERE id = $1
@@ -574,17 +637,25 @@ export class SiteStore {
           [merged.id, merged.badge, merged.title, merged.description, merged.validUntil, merged.isActive]
         );
         const version = await this.bumpDbVersion(client);
-        return { offer: mapOfferRow(updRes.rows[0]), version };
+        return { offer: mapOfferRow(updRes.rows[0]), version, changed: true };
       });
       if (!outcome) return null;
+      if (!outcome.changed) {
+        return { offer: structuredClone(outcome.offer), changed: false };
+      }
       const idx = this.state.offers.findIndex((o) => o.id === id);
       if (idx >= 0) this.state.offers[idx] = outcome.offer;
       else this.state.offers.unshift(outcome.offer);
       this.state.version = outcome.version;
-      return structuredClone(outcome.offer);
+      return { offer: structuredClone(outcome.offer), changed: true };
     }
 
-    if (!this.state.offers.some((o) => o.id === id)) return null;
+    const existing = this.state.offers.find((o) => o.id === id);
+    if (!existing) return null;
+    const comparableUpdated: Offer = { ...existing, ...patch, id };
+    if (canonicalEqual(existing, comparableUpdated)) {
+      return { offer: structuredClone(existing), changed: false };
+    }
     return this.commitFileMutation(() => {
       const idx = this.state.offers.findIndex((o) => o.id === id);
       const updated: Offer = {
@@ -593,7 +664,7 @@ export class SiteStore {
         id,
       };
       this.state.offers[idx] = updated;
-      return structuredClone(updated);
+      return { offer: structuredClone(updated), changed: true };
     });
   }
 
@@ -659,7 +730,7 @@ export class SiteStore {
   async updateFacility(
     id: string,
     patch: Partial<Omit<FacilityItem, "id">>
-  ): Promise<{ item: FacilityItem; removedImage: string | null } | null> {
+  ): Promise<{ item: FacilityItem; removedImage: string | null; changed: boolean } | null> {
     if (this.pool) {
       const outcome = await withTransaction(this.pool, async (client) => {
         const existingRes = await client.query("SELECT * FROM facilities WHERE id = $1 FOR UPDATE", [id]);
@@ -670,6 +741,9 @@ export class SiteStore {
             ? prev.imageUrl
             : null;
         const merged: FacilityItem = { ...prev, ...patch, id };
+        if (canonicalEqual(prev, merged)) {
+          return { item: prev, removedImage: null as string | null, version: this.state.version, changed: false };
+        }
         const updRes = await client.query(
           `UPDATE facilities SET name = $2, category = $3, description = $4, icon = $5, image_url = $6, display_order = $7
            WHERE id = $1
@@ -677,17 +751,25 @@ export class SiteStore {
           [merged.id, merged.name, merged.category, merged.description, merged.icon, merged.imageUrl, merged.displayOrder]
         );
         const version = await this.bumpDbVersion(client);
-        return { item: mapFacilityRow(updRes.rows[0]), removedImage, version };
+        return { item: mapFacilityRow(updRes.rows[0]), removedImage, version, changed: true };
       });
       if (!outcome) return null;
+      if (!outcome.changed) {
+        return { item: structuredClone(outcome.item), removedImage: null, changed: false };
+      }
       const idx = this.state.facilities.findIndex((f) => f.id === id);
       if (idx >= 0) this.state.facilities[idx] = outcome.item;
       else this.state.facilities.push(outcome.item);
       this.state.version = outcome.version;
-      return { item: structuredClone(outcome.item), removedImage: outcome.removedImage };
+      return { item: structuredClone(outcome.item), removedImage: outcome.removedImage, changed: true };
     }
 
-    if (!this.state.facilities.some((f) => f.id === id)) return null;
+    const existing = this.state.facilities.find((f) => f.id === id);
+    if (!existing) return null;
+    const comparableUpdated: FacilityItem = { ...existing, ...patch, id };
+    if (canonicalEqual(existing, comparableUpdated)) {
+      return { item: structuredClone(existing), removedImage: null, changed: false };
+    }
     return this.commitFileMutation(() => {
       const idx = this.state.facilities.findIndex((f) => f.id === id);
       const prev = this.state.facilities[idx];
@@ -701,7 +783,7 @@ export class SiteStore {
         id,
       };
       this.state.facilities[idx] = updated;
-      return { item: structuredClone(updated), removedImage };
+      return { item: structuredClone(updated), removedImage, changed: true };
     });
   }
 
@@ -730,7 +812,7 @@ export class SiteStore {
 
   async updateContent(
     patch: Partial<Omit<SiteContent, "updatedAt">>
-  ): Promise<{ content: SiteContent; removedImages: string[] }> {
+  ): Promise<{ content: SiteContent; removedImages: string[]; changed: boolean }> {
     if (this.pool) {
       const outcome = await withTransaction(this.pool, async (client) => {
         const existingRes = await client.query(
@@ -745,6 +827,20 @@ export class SiteStore {
             ? prevRaw.aboutHighlights
             : defaults.aboutHighlights,
         };
+
+        const comparableMerged: SiteContent = {
+          ...prev,
+          ...patch,
+          updatedAt: prev.updatedAt,
+        };
+        if (canonicalEqual(prev, comparableMerged)) {
+          return {
+            content: prev,
+            removedImages: [] as string[],
+            version: this.state.version,
+            changed: false,
+          };
+        }
 
         const removedImages: string[] = [];
         if (
@@ -764,8 +860,7 @@ export class SiteStore {
 
         const now = new Date().toISOString();
         const nextContent: SiteContent = {
-          ...prev,
-          ...patch,
+          ...comparableMerged,
           updatedAt: now,
         };
 
@@ -777,19 +872,37 @@ export class SiteStore {
           [JSON.stringify(nextContent), now]
         );
         const version = await this.bumpDbVersion(client);
-        return { content: nextContent, removedImages, version };
+        return { content: nextContent, removedImages, version, changed: true };
       });
+
+      if (!outcome.changed) {
+        return {
+          content: structuredClone(outcome.content),
+          removedImages: [],
+          changed: false,
+        };
+      }
 
       this.state.content = outcome.content;
       this.state.version = outcome.version;
       return {
         content: structuredClone(outcome.content),
         removedImages: outcome.removedImages,
+        changed: true,
       };
     }
 
+    const prev = this.state.content;
+    const comparableNext: SiteContent = {
+      ...prev,
+      ...patch,
+      updatedAt: prev.updatedAt,
+    };
+    if (canonicalEqual(prev, comparableNext)) {
+      return { content: structuredClone(prev), removedImages: [], changed: false };
+    }
+
     return this.commitFileMutation(() => {
-      const prev = this.state.content;
       const removedImages: string[] = [];
       if (
         patch.heroImageUrl !== undefined &&
@@ -811,7 +924,11 @@ export class SiteStore {
         ...patch,
         updatedAt: new Date().toISOString(),
       };
-      return { content: structuredClone(this.state.content), removedImages };
+      return {
+        content: structuredClone(this.state.content),
+        removedImages,
+        changed: true,
+      };
     });
   }
 

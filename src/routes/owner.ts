@@ -227,8 +227,10 @@ export function createOwnerRouter(
         res.status(404).json({ error: "Room not found" });
         return;
       }
-      await cleanupUnusedUploads(store, result.removedPhotos, uploadsDir);
-      broadcastUpdate();
+      if (result.changed) {
+        await cleanupUnusedUploads(store, result.removedPhotos, uploadsDir);
+        broadcastUpdate();
+      }
       res.json({ room: result.room, state: store.getFullState() });
     })
   );
@@ -275,10 +277,12 @@ export function createOwnerRouter(
         res.status(404).json({ error: "Gallery item not found" });
         return;
       }
-      if (result.removedImage) {
-        await cleanupUnusedUploads(store, [result.removedImage], uploadsDir);
+      if (result.changed) {
+        if (result.removedImage) {
+          await cleanupUnusedUploads(store, [result.removedImage], uploadsDir);
+        }
+        broadcastUpdate();
       }
-      broadcastUpdate();
       res.json({ item: result.item, state: store.getFullState() });
     })
   );
@@ -320,13 +324,15 @@ export function createOwnerRouter(
         res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid offer update" });
         return;
       }
-      const offer = await store.updateOffer(req.params.id, parsed.data);
-      if (!offer) {
+      const result = await store.updateOffer(req.params.id, parsed.data);
+      if (!result) {
         res.status(404).json({ error: "Offer not found" });
         return;
       }
-      broadcastUpdate();
-      res.json({ offer, state: store.getFullState() });
+      if (result.changed) {
+        broadcastUpdate();
+      }
+      res.json({ offer: result.offer, state: store.getFullState() });
     })
   );
 
@@ -371,10 +377,12 @@ export function createOwnerRouter(
         res.status(404).json({ error: "Facility not found" });
         return;
       }
-      if (result.removedImage) {
-        await cleanupUnusedUploads(store, [result.removedImage], uploadsDir);
+      if (result.changed) {
+        if (result.removedImage) {
+          await cleanupUnusedUploads(store, [result.removedImage], uploadsDir);
+        }
+        broadcastUpdate();
       }
-      broadcastUpdate();
       res.json({ facility: result.item, state: store.getFullState() });
     })
   );
@@ -405,8 +413,10 @@ export function createOwnerRouter(
         return;
       }
       const result = await store.updateContent(parsed.data);
-      await cleanupUnusedUploads(store, result.removedImages, uploadsDir);
-      broadcastUpdate();
+      if (result.changed) {
+        await cleanupUnusedUploads(store, result.removedImages, uploadsDir);
+        broadcastUpdate();
+      }
       res.json({ content: result.content, state: store.getFullState() });
     })
   );

@@ -275,11 +275,23 @@ test("PostgreSQL SiteStore preserves existing data across restarts and never ove
     assert.equal(store1.getFullState().rooms[0].price, 9500);
     assert.equal(store1.getVersion(), 5);
 
-    // 2. Owner updates room price & content
+    // 2. Submitting an identical no-op update must NOT bump version or mutate data
+    const noopRoom = await store1.updateRoom("room-seed-1", { price: 9500 });
+    assert.ok(noopRoom);
+    assert.equal(noopRoom.changed, false);
+    assert.equal(store1.getVersion(), 5);
+
+    const noopContent = await store1.updateContent({ address: "Bodh Gaya, Bihar" });
+    assert.equal(noopContent.changed, false);
+    assert.equal(store1.getVersion(), 5);
+
+    // 3. Owner updates ONLY room price & contactPhone
     const updated = await store1.updateRoom("room-seed-1", { price: 12500 });
     assert.ok(updated);
+    assert.equal(updated.changed, true);
     assert.equal(updated.room.price, 12500);
-    await store1.updateContent({ contactPhone: "+91 9876543210" });
+    const updatedContent = await store1.updateContent({ contactPhone: "+91 9876543210" });
+    assert.equal(updatedContent.changed, true);
 
     // 3. Wipe store.json to simulate ephemeral container restart/redeploy
     await fs.rm(path.join(tmpDir, "store.json"), { force: true });
