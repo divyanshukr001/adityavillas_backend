@@ -36,6 +36,10 @@ const cloudinaryFolder = (process.env.CLOUDINARY_FOLDER?.trim() || "aditya-villa
   /^\/+|\/+$/g,
   ""
 );
+const supabaseUrl = process.env.SUPABASE_URL?.trim() || "";
+const supabasePublishableKey = process.env.SUPABASE_PUBLISHABLE_KEY?.trim() || "";
+const supabaseSecretKey = process.env.SUPABASE_SECRET_KEY?.trim() || "";
+const supabaseJwksUrl = process.env.SUPABASE_JWKS_URL?.trim() || "";
 
 if (isProd) {
   if (authSecret.length < 32) {
@@ -82,6 +86,10 @@ export const config = {
   cloudinaryApiKey,
   cloudinaryApiSecret,
   cloudinaryFolder,
+  supabaseUrl,
+  supabasePublishableKey,
+  supabaseSecretKey,
+  supabaseJwksUrl,
   ownerUsername,
   ownerPassword,
   ownerPasswordHash,
