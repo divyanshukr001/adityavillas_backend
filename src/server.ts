@@ -11,7 +11,8 @@ import { SiteStore } from "./store.js";
 import { createPublicRouter } from "./routes/public.js";
 import { createAuthRouter } from "./routes/auth.js";
 import { createOwnerRouter } from "./routes/owner.js";
-import { isCloudinaryConfigured } from "./upload.js";
+import { isCloudMediaConfigured, isCloudinaryConfigured } from "./upload.js";
+import { isSupabaseStorageConfigured } from "./supabase.js";
 import type { DbPool } from "./db.js";
 
 export interface AppInstance {
@@ -54,7 +55,7 @@ export async function createApp(options?: {
     callback(err);
   };
 
-  if (!isCloudinaryConfigured()) {
+  if (!isCloudMediaConfigured()) {
     await fs.mkdir(uploadsDir, { recursive: true });
   }
 
@@ -151,8 +152,12 @@ const isMain =
 if (isMain) {
   const { server, io, store } = await createApp();
   server.listen(config.port, () => {
-    const storageMode = store.isDatabaseEnabled() ? "PostgreSQL (Neon)" : "Local JSON file";
-    const mediaMode = isCloudinaryConfigured() ? "Cloudinary" : "Local disk (/uploads)";
+    const storageMode = store.isDatabaseEnabled() ? "PostgreSQL" : "Local JSON file";
+    const mediaMode = isSupabaseStorageConfigured()
+      ? "Supabase Storage"
+      : isCloudinaryConfigured()
+      ? "Cloudinary"
+      : "Local disk (/uploads)";
     console.log(
       `ADITYA VILLAS backend listening on http://localhost:${config.port} [storage=${storageMode}, media=${mediaMode}]`
     );
@@ -161,9 +166,9 @@ if (isMain) {
         "[WARN] OWNER_PASSWORD / OWNER_PASSWORD_HASH is not set. Owner login will reject all attempts until configured in backend/.env."
       );
     }
-    if (config.isProd && !isCloudinaryConfigured()) {
+    if ((config.isProd || config.isHostedPlatform) && !isCloudMediaConfigured()) {
       console.warn(
-        "[WARN] CLOUDINARY_CLOUD_NAME / CLOUDINARY_API_KEY / CLOUDINARY_API_SECRET are not configured. Image uploads will return 503 until set."
+        "[WARN] Cloud media storage is not configured. Configure SUPABASE_URL + SUPABASE_SECRET_KEY or Cloudinary credentials before uploading images."
       );
     }
   });

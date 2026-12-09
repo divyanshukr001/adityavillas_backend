@@ -1,5 +1,13 @@
 import { Router } from "express";
 import type { SiteStore } from "../store.js";
+import { isCloudinaryConfigured } from "../upload.js";
+import { isSupabaseStorageConfigured } from "../supabase.js";
+
+function getMediaStorageLabel(): "supabase" | "cloudinary" | "local-disk" {
+  if (isSupabaseStorageConfigured()) return "supabase";
+  if (isCloudinaryConfigured()) return "cloudinary";
+  return "local-disk";
+}
 
 export function createPublicRouter(store: SiteStore): Router {
   const router = Router();
@@ -12,6 +20,7 @@ export function createPublicRouter(store: SiteStore): Router {
         status: "degraded",
         service: "aditya-villas-backend",
         storage: store.isDatabaseEnabled() ? "postgresql" : "json-file",
+        media: getMediaStorageLabel(),
         error: "Database health check failed",
         timestamp: new Date().toISOString(),
       });
@@ -22,6 +31,7 @@ export function createPublicRouter(store: SiteStore): Router {
       status: "ok",
       service: "aditya-villas-backend",
       storage: store.isDatabaseEnabled() ? "postgresql" : "json-file",
+      media: getMediaStorageLabel(),
       version: store.getVersion(),
       timestamp: new Date().toISOString(),
     });

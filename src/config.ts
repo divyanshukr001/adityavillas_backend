@@ -40,6 +40,9 @@ const supabaseUrl = process.env.SUPABASE_URL?.trim() || "";
 const supabasePublishableKey = process.env.SUPABASE_PUBLISHABLE_KEY?.trim() || "";
 const supabaseSecretKey = process.env.SUPABASE_SECRET_KEY?.trim() || "";
 const supabaseJwksUrl = process.env.SUPABASE_JWKS_URL?.trim() || "";
+const supabaseStorageBucket =
+  (process.env.SUPABASE_STORAGE_BUCKET?.trim() || "aditya-villas").replace(/^\/+|\/+$/g, "") ||
+  "aditya-villas";
 
 if (isProd) {
   if (authSecret.length < 32) {
@@ -77,6 +80,7 @@ function parseCorsOrigins(raw: string | undefined): string[] {
 
 export const config = {
   isProd,
+  isHostedPlatform,
   port: Number.parseInt(process.env.PORT || "4000", 10) || 4000,
   corsOrigins: parseCorsOrigins(process.env.CORS_ORIGINS),
   dataDir: resolveDir(process.env.DATA_DIR, "data"),
@@ -90,6 +94,7 @@ export const config = {
   supabasePublishableKey,
   supabaseSecretKey,
   supabaseJwksUrl,
+  supabaseStorageBucket,
   ownerUsername,
   ownerPassword,
   ownerPasswordHash,

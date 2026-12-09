@@ -33,6 +33,10 @@ export function isSupabaseConfigured(): boolean {
   return Boolean(config.supabaseUrl && (config.supabaseSecretKey || config.supabasePublishableKey));
 }
 
+export function isSupabaseStorageConfigured(): boolean {
+  return Boolean(config.supabaseUrl && config.supabaseSecretKey);
+}
+
 export function getSupabaseConfigStatus() {
   return {
     configured: isSupabaseConfigured(),

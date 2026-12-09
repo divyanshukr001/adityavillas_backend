@@ -14,6 +14,11 @@ process.env.DATABASE_URL = "";
 process.env.CLOUDINARY_CLOUD_NAME = "";
 process.env.CLOUDINARY_API_KEY = "";
 process.env.CLOUDINARY_API_SECRET = "";
+process.env.SUPABASE_URL = "";
+process.env.SUPABASE_PUBLISHABLE_KEY = "";
+process.env.SUPABASE_SECRET_KEY = "";
+process.env.SUPABASE_JWKS_URL = "";
+process.env.SUPABASE_STORAGE_BUCKET = "";
 
 const { createApp } = await import("../src/server.js");
 const { SiteStore } = await import("../src/store.js");

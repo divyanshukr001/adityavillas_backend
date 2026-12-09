@@ -14,9 +14,14 @@ process.env.DATABASE_URL = "";
 process.env.CLOUDINARY_CLOUD_NAME = "";
 process.env.CLOUDINARY_API_KEY = "";
 process.env.CLOUDINARY_API_SECRET = "";
+process.env.SUPABASE_URL = "";
+process.env.SUPABASE_PUBLISHABLE_KEY = "";
+process.env.SUPABASE_SECRET_KEY = "";
+process.env.SUPABASE_JWKS_URL = "";
+process.env.SUPABASE_STORAGE_BUCKET = "";
 
 const { SiteStore } = await import("../src/store.js");
-const { extractCloudinaryPublicId } = await import("../src/upload.js");
+const { extractCloudinaryPublicId, extractSupabaseStoragePath } = await import("../src/upload.js");
 const { createApp } = await import("../src/server.js");
 
 /**
@@ -327,6 +332,33 @@ test("extractCloudinaryPublicId parses Cloudinary URLs safely", () => {
     null
   );
   assert.equal(extractCloudinaryPublicId("https://example.com/photo.jpg", "mycloud"), null);
+});
+
+test("extractSupabaseStoragePath parses Supabase Storage public object URLs safely", () => {
+  assert.equal(
+    extractSupabaseStoragePath(
+      "https://abc123.supabase.co/storage/v1/object/public/aditya-villas/uploads/img-1.jpg",
+      "https://abc123.supabase.co",
+      "aditya-villas"
+    ),
+    "uploads/img-1.jpg"
+  );
+  assert.equal(
+    extractSupabaseStoragePath(
+      "https://other.supabase.co/storage/v1/object/public/aditya-villas/uploads/img-1.jpg",
+      "https://abc123.supabase.co",
+      "aditya-villas"
+    ),
+    null
+  );
+  assert.equal(
+    extractSupabaseStoragePath(
+      "https://abc123.supabase.co/storage/v1/object/public/other-bucket/uploads/img-1.jpg",
+      "https://abc123.supabase.co",
+      "aditya-villas"
+    ),
+    null
+  );
 });
 
 test("Server restart with PostgreSQL + Socket.IO retains owner price & content updates", async () => {

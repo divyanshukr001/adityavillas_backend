@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import multer from "multer";
 import { v2 as cloudinary } from "cloudinary";
 import { config } from "./config.js";
+import { createSupabaseAdminClient, isSupabaseStorageConfigured } from "./supabase.js";
 import type { SiteStore } from "./store.js";
 
 const ALLOWED_MIME_TO_EXT: Record<string, string> = {
@@ -13,6 +14,9 @@ const ALLOWED_MIME_TO_EXT: Record<string, string> = {
   "image/webp": ".webp",
   "image/avif": ".avif",
 };
+
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+const bucketEnsureCache = new Map<string, Promise<void>>();
 
 export interface CloudinarySettings {
   cloudName: string;
@@ -37,6 +41,10 @@ export function isCloudinaryConfigured(): boolean {
   return getCloudinarySettings() !== null;
 }
 
+export function isCloudMediaConfigured(): boolean {
+  return isSupabaseStorageConfigured() || isCloudinaryConfigured();
+}
+
 function configureCloudinary(settings: CloudinarySettings): void {
   cloudinary.config({
     cloud_name: settings.cloudName,
@@ -47,7 +55,7 @@ function configureCloudinary(settings: CloudinarySettings): void {
 }
 
 export function createUploadMiddleware(uploadsDir: string = config.uploadsDir) {
-  const useMemory = isCloudinaryConfigured() || config.isProd;
+  const useMemory = isCloudMediaConfigured() || config.isProd || config.isHostedPlatform;
   const storage = useMemory
     ? multer.memoryStorage()
     : multer.diskStorage({
@@ -60,7 +68,7 @@ export function createUploadMiddleware(uploadsDir: string = config.uploadsDir) {
           }
         },
         filename: (_req, file, cb) => {
-          const ext = ALLOWED_MIME_TO_EXT[file.mimetype] || ".jpg";
+          const ext = ALLOWED_MIME_TO_EXT[file.mimetype.toLowerCase()] || ".jpg";
           const uniqueName = `img-${Date.now()}-${crypto.randomUUID().slice(0, 8)}${ext}`;
           cb(null, uniqueName);
         },
@@ -69,17 +77,92 @@ export function createUploadMiddleware(uploadsDir: string = config.uploadsDir) {
   return multer({
     storage,
     limits: {
-      fileSize: 8 * 1024 * 1024, // 8 MB per image
+      fileSize: MAX_UPLOAD_BYTES, // 8 MB per image
       files: 10,
     },
     fileFilter: (_req, file, cb) => {
-      if (!ALLOWED_MIME_TO_EXT[file.mimetype]) {
+      if (!ALLOWED_MIME_TO_EXT[file.mimetype.toLowerCase()]) {
         cb(new Error("Unsupported image format. Please upload JPG, PNG, WebP, or AVIF."));
         return;
       }
       cb(null, true);
     },
   });
+}
+
+async function ensureSupabaseBucket(bucket: string): Promise<void> {
+  const cached = bucketEnsureCache.get(bucket);
+  if (cached) {
+    return cached;
+  }
+
+  const run = (async () => {
+    const client = createSupabaseAdminClient();
+    const { data: buckets, error: listError } = await client.storage.listBuckets();
+    if (listError) {
+      throw new Error(`Supabase storage check failed: ${listError.message}`);
+    }
+
+    const existing = buckets?.find((b) => b.name === bucket || b.id === bucket);
+    if (!existing) {
+      const { error: createError } = await client.storage.createBucket(bucket, {
+        public: true,
+        fileSizeLimit: MAX_UPLOAD_BYTES,
+      });
+      if (createError && !createError.message.toLowerCase().includes("already exists")) {
+        throw new Error(`Failed to create Supabase storage bucket "${bucket}": ${createError.message}`);
+      }
+      return;
+    }
+
+    if (!existing.public) {
+      const { error: updateError } = await client.storage.updateBucket(bucket, {
+        public: true,
+        fileSizeLimit: MAX_UPLOAD_BYTES,
+      });
+      if (updateError) {
+        throw new Error(`Failed to configure public bucket "${bucket}": ${updateError.message}`);
+      }
+    }
+  })().catch((err) => {
+    bucketEnsureCache.delete(bucket);
+    throw err;
+  });
+
+  bucketEnsureCache.set(bucket, run);
+  return run;
+}
+
+export async function uploadBufferToSupabase(
+  buffer: Buffer,
+  mimetype: string,
+  bucket: string = config.supabaseStorageBucket
+): Promise<{ publicUrl: string; objectPath: string }> {
+  await ensureSupabaseBucket(bucket);
+
+  const normalizedMime = mimetype.toLowerCase() === "image/jpg" ? "image/jpeg" : mimetype.toLowerCase();
+  const ext = ALLOWED_MIME_TO_EXT[normalizedMime] || ".jpg";
+  const objectPath = `uploads/${Date.now()}-${crypto.randomUUID().slice(0, 8)}${ext}`;
+
+  const client = createSupabaseAdminClient();
+  const { error: uploadError } = await client.storage
+    .from(bucket)
+    .upload(objectPath, buffer, {
+      contentType: normalizedMime || "image/jpeg",
+      cacheControl: "31536000",
+      upsert: false,
+    });
+
+  if (uploadError) {
+    throw new Error(`Supabase upload failed: ${uploadError.message}`);
+  }
+
+  const { data } = client.storage.from(bucket).getPublicUrl(objectPath);
+  if (!data?.publicUrl) {
+    throw new Error("Supabase did not return a public image URL.");
+  }
+
+  return { publicUrl: data.publicUrl, objectPath };
 }
 
 function extractCloudinaryError(err: unknown): Error & { status?: number } {
@@ -151,8 +234,31 @@ export async function uploadFilesToStorage(
   files: Express.Multer.File[],
   _uploadsDir: string = config.uploadsDir
 ): Promise<string[]> {
-  const cloudinarySettings = getCloudinarySettings();
+  if (isSupabaseStorageConfigured()) {
+    const bucket = config.supabaseStorageBucket;
+    const uploaded: Array<{ publicUrl: string; objectPath: string }> = [];
+    try {
+      for (const file of files) {
+        if (!file.buffer) {
+          throw new Error("Missing image buffer for Supabase Storage upload.");
+        }
+        const res = await uploadBufferToSupabase(file.buffer, file.mimetype || "image/jpeg", bucket);
+        uploaded.push(res);
+      }
+      return uploaded.map((item) => item.publicUrl);
+    } catch (err) {
+      if (uploaded.length > 0) {
+        const client = createSupabaseAdminClient();
+        await client.storage
+          .from(bucket)
+          .remove(uploaded.map((u) => u.objectPath))
+          .catch(() => {});
+      }
+      throw err;
+    }
+  }
 
+  const cloudinarySettings = getCloudinarySettings();
   if (cloudinarySettings) {
     const uploadedUrls: string[] = [];
     try {
@@ -165,7 +271,6 @@ export async function uploadFilesToStorage(
       }
       return uploadedUrls;
     } catch (err) {
-      // Clean up any partial uploads from this batch
       for (const url of uploadedUrls) {
         await destroyCloudinaryUrl(url, cloudinarySettings).catch(() => {});
       }
@@ -173,15 +278,42 @@ export async function uploadFilesToStorage(
     }
   }
 
-  if (config.isProd) {
+  if (config.isProd || config.isHostedPlatform) {
     const err = new Error(
-      "Cloudinary image storage is not configured on the server."
+      "Cloud image storage is not configured on the server."
     ) as Error & { status?: number };
     err.status = 503;
     throw err;
   }
 
   return files.map((file) => `/uploads/${file.filename}`);
+}
+
+export function extractSupabaseStoragePath(
+  url: string,
+  expectedSupabaseUrl: string = config.supabaseUrl,
+  expectedBucket: string = config.supabaseStorageBucket
+): string | null {
+  if (!expectedSupabaseUrl || !expectedBucket) return null;
+  try {
+    const parsed = new URL(url);
+    const base = new URL(expectedSupabaseUrl);
+    if (parsed.origin !== base.origin) return null;
+
+    const prefix = `/storage/v1/object/public/${encodeURIComponent(expectedBucket)}/`;
+    const rawPrefix = `/storage/v1/object/public/${expectedBucket}/`;
+    const activePrefix = parsed.pathname.startsWith(prefix)
+      ? prefix
+      : parsed.pathname.startsWith(rawPrefix)
+      ? rawPrefix
+      : null;
+
+    if (!activePrefix) return null;
+    const objectPath = decodeURIComponent(parsed.pathname.slice(activePrefix.length));
+    return objectPath || null;
+  } catch {
+    return null;
+  }
 }
 
 export function extractCloudinaryPublicId(
@@ -192,7 +324,6 @@ export function extractCloudinaryPublicId(
     const parsed = new URL(url);
     if (parsed.hostname.toLowerCase() !== "res.cloudinary.com") return null;
     const parts = parsed.pathname.split("/").filter(Boolean);
-    // Expected: /<cloud_name>/image/upload/(optional transforms/v1234)/<folder>/<public_id>.<ext>
     if (parts.length < 4) return null;
     const [cloudName, resourceType, deliveryType, ...rest] = parts;
     if (expectedCloudName && cloudName !== expectedCloudName) return null;
@@ -226,9 +357,28 @@ export async function cleanupUnusedUploads(
 ): Promise<void> {
   const resolvedUploads = path.resolve(uploadsDir);
   const cloudinarySettings = getCloudinarySettings();
+  const hasSupabase = isSupabaseStorageConfigured();
 
   for (const url of candidateUrls) {
     if (!url || store.isUploadReferenced(url)) continue;
+
+    if (hasSupabase) {
+      const objectPath = extractSupabaseStoragePath(url);
+      if (objectPath) {
+        try {
+          const client = createSupabaseAdminClient();
+          const { error } = await client.storage
+            .from(config.supabaseStorageBucket)
+            .remove([objectPath]);
+          if (error) {
+            console.warn("[Supabase Storage] Failed to remove unused asset:", error.message);
+          }
+        } catch (err) {
+          console.warn("[Supabase Storage] Cleanup error:", (err as Error).message);
+        }
+        continue;
+      }
+    }
 
     if (cloudinarySettings && url.startsWith("https://res.cloudinary.com/")) {
       await destroyCloudinaryUrl(url, cloudinarySettings).catch((err) => {
