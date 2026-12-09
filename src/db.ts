@@ -20,16 +20,34 @@ export interface DbPool extends Queryable {
   on: (event: "error", listener: (err: Error) => void) => void;
 }
 
-function shouldUseSsl(connectionString: string): boolean {
-  if (connectionString.includes("sslmode=disable")) return false;
-  if (connectionString.includes("sslmode=require")) return true;
-  try {
-    const parsed = new URL(connectionString);
-    const host = parsed.hostname.toLowerCase();
-    return host !== "localhost" && host !== "127.0.0.1";
-  } catch {
-    return true;
+function resolveSslConfig(parsed: URL, connectionString: string): boolean | { rejectUnauthorized: boolean; ca?: string } {
+  const sslMode = (parsed.searchParams.get("sslmode") || "").toLowerCase();
+  if (sslMode === "disable" || connectionString.includes("sslmode=disable")) {
+    return false;
   }
+
+  const host = parsed.hostname.toLowerCase();
+  const isLocal = host === "localhost" || host === "127.0.0.1" || host === "::1";
+  if (isLocal && sslMode !== "require" && sslMode !== "verify-ca" && sslMode !== "verify-full") {
+    return false;
+  }
+
+  const caCert = (process.env.DATABASE_CA_CERT || "").trim();
+  if (caCert) {
+    return { rejectUnauthorized: true, ca: caCert.replace(/\\n/g, "\n") };
+  }
+
+  if (sslMode === "no-verify" || process.env.DATABASE_SSL_REJECT_UNAUTHORIZED === "false") {
+    return { rejectUnauthorized: false };
+  }
+
+  // Supabase managed PostgreSQL endpoints present Supabase's internal Root CA unless a custom CA bundle is configured
+  const isSupabaseHost = host.endsWith(".supabase.co") || host.endsWith(".supabase.com");
+  if (isSupabaseHost && sslMode !== "verify-full" && sslMode !== "verify-ca") {
+    return { rejectUnauthorized: false };
+  }
+
+  return { rejectUnauthorized: true };
 }
 
 export function createDatabasePool(connectionString: string): DbPool {
@@ -50,7 +68,7 @@ export function createDatabasePool(connectionString: string): DbPool {
 
   const pool = new Pool({
     connectionString: cleaned,
-    ssl: shouldUseSsl(cleaned) ? { rejectUnauthorized: true } : false,
+    ssl: resolveSslConfig(parsed, cleaned),
     max: 10,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 15000,
