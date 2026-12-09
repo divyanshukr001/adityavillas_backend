@@ -21,6 +21,14 @@ const authSecret = process.env.AUTH_SECRET?.trim() || "";
 const ownerUsername = process.env.OWNER_USERNAME?.trim() || "owner";
 const ownerPassword = process.env.OWNER_PASSWORD || "";
 const ownerPasswordHash = process.env.OWNER_PASSWORD_HASH?.trim() || "";
+const databaseUrl = process.env.DATABASE_URL?.trim() || "";
+const cloudinaryCloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim() || "";
+const cloudinaryApiKey = process.env.CLOUDINARY_API_KEY?.trim() || "";
+const cloudinaryApiSecret = process.env.CLOUDINARY_API_SECRET?.trim() || "";
+const cloudinaryFolder = (process.env.CLOUDINARY_FOLDER?.trim() || "aditya-villas").replace(
+  /^\/+|\/+$/g,
+  ""
+);
 
 if (isProd) {
   if (authSecret.length < 32) {
@@ -28,6 +36,9 @@ if (isProd) {
   }
   if (!ownerPassword && !ownerPasswordHash) {
     throw new Error("OWNER_PASSWORD or OWNER_PASSWORD_HASH must be configured in production.");
+  }
+  if (!databaseUrl) {
+    throw new Error("DATABASE_URL (Neon PostgreSQL) must be configured in production.");
   }
 }
 
@@ -58,6 +69,11 @@ export const config = {
   corsOrigins: parseCorsOrigins(process.env.CORS_ORIGINS),
   dataDir: resolveDir(process.env.DATA_DIR, "data"),
   uploadsDir: resolveDir(process.env.UPLOADS_DIR, "uploads"),
+  databaseUrl,
+  cloudinaryCloudName,
+  cloudinaryApiKey,
+  cloudinaryApiSecret,
+  cloudinaryFolder,
   ownerUsername,
   ownerPassword,
   ownerPasswordHash,

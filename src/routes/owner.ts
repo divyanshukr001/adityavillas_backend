@@ -3,7 +3,11 @@ import { z } from "zod";
 import type { Server as SocketIOServer } from "socket.io";
 import { requireOwnerAuth } from "../auth.js";
 import type { SiteStore } from "../store.js";
-import { cleanupUnusedUploads, createUploadMiddleware } from "../upload.js";
+import {
+  cleanupUnusedUploads,
+  createUploadMiddleware,
+  uploadFilesToStorage,
+} from "../upload.js";
 
 function isSafeHttpUrl(val: string): boolean {
   try {
@@ -170,7 +174,7 @@ export function createOwnerRouter(
   });
 
   // Upload one or more images
-  router.post("/upload", (req, res) => {
+  router.post("/upload", (req, res, next) => {
     upload.array("files", 10)(req, res, (err) => {
       if (err) {
         const msg =
@@ -187,8 +191,11 @@ export function createOwnerRouter(
         res.status(400).json({ error: "No image files received" });
         return;
       }
-      const urls = files.map((file) => `/uploads/${file.filename}`);
-      res.status(201).json({ urls });
+      uploadFilesToStorage(files, uploadsDir)
+        .then((urls) => {
+          res.status(201).json({ urls });
+        })
+        .catch(next);
     });
   });
 

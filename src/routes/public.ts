@@ -4,11 +4,24 @@ import type { SiteStore } from "../store.js";
 export function createPublicRouter(store: SiteStore): Router {
   const router = Router();
 
-  router.get("/health", (_req, res) => {
+  router.get("/health", async (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
+    const dbOk = await store.checkHealth();
+    if (!dbOk) {
+      res.status(503).json({
+        status: "degraded",
+        service: "aditya-villas-backend",
+        storage: store.isDatabaseEnabled() ? "postgresql" : "json-file",
+        error: "Database health check failed",
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
+
     res.json({
       status: "ok",
       service: "aditya-villas-backend",
+      storage: store.isDatabaseEnabled() ? "postgresql" : "json-file",
       version: store.getVersion(),
       timestamp: new Date().toISOString(),
     });

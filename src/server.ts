@@ -11,6 +11,8 @@ import { SiteStore } from "./store.js";
 import { createPublicRouter } from "./routes/public.js";
 import { createAuthRouter } from "./routes/auth.js";
 import { createOwnerRouter } from "./routes/owner.js";
+import { isCloudinaryConfigured } from "./upload.js";
+import type { DbPool } from "./db.js";
 
 export interface AppInstance {
   app: express.Express;
@@ -23,6 +25,8 @@ export async function createApp(options?: {
   dataDir?: string;
   uploadsDir?: string;
   corsOrigins?: string[];
+  databaseUrl?: string;
+  dbPool?: DbPool;
 }): Promise<AppInstance> {
   const dataDir = options?.dataDir || config.dataDir;
   const uploadsDir = options?.uploadsDir || config.uploadsDir;
@@ -50,9 +54,15 @@ export async function createApp(options?: {
     callback(err);
   };
 
-  await fs.mkdir(uploadsDir, { recursive: true });
+  if (!isCloudinaryConfigured()) {
+    await fs.mkdir(uploadsDir, { recursive: true });
+  }
 
-  const store = new SiteStore(dataDir);
+  const store = new SiteStore({
+    dataDir: options?.dataDir,
+    databaseUrl: options?.databaseUrl,
+    dbPool: options?.dbPool,
+  });
   await store.init();
 
   const app = express();
@@ -138,13 +148,32 @@ const isMain =
   path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1]);
 
 if (isMain) {
-  const { server } = await createApp();
+  const { server, io, store } = await createApp();
   server.listen(config.port, () => {
-    console.log(`ADITYA VILLAS backend listening on http://localhost:${config.port}`);
+    const storageMode = store.isDatabaseEnabled() ? "PostgreSQL (Neon)" : "Local JSON file";
+    const mediaMode = isCloudinaryConfigured() ? "Cloudinary" : "Local disk (/uploads)";
+    console.log(
+      `ADITYA VILLAS backend listening on http://localhost:${config.port} [storage=${storageMode}, media=${mediaMode}]`
+    );
     if (!config.ownerPassword && !config.ownerPasswordHash) {
       console.warn(
         "[WARN] OWNER_PASSWORD / OWNER_PASSWORD_HASH is not set. Owner login will reject all attempts until configured in backend/.env."
       );
     }
+    if (config.isProd && !isCloudinaryConfigured()) {
+      console.warn(
+        "[WARN] CLOUDINARY_CLOUD_NAME / CLOUDINARY_API_KEY / CLOUDINARY_API_SECRET are not configured. Image uploads will return 503 until set."
+      );
+    }
   });
+
+  const gracefulShutdown = async () => {
+    io.close();
+    server.close();
+    await store.close();
+    process.exit(0);
+  };
+
+  process.on("SIGTERM", () => void gracefulShutdown());
+  process.on("SIGINT", () => void gracefulShutdown());
 }

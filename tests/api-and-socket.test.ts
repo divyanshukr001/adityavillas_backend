@@ -6,10 +6,14 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { io as createClientSocket, type Socket } from "socket.io-client";
 
-// Configure test env BEFORE importing config/server
+// Configure isolated test env BEFORE importing config/server
 process.env.OWNER_USERNAME = "test-owner";
 process.env.OWNER_PASSWORD = "test-strong-password-123";
 process.env.AUTH_SECRET = "test-auth-secret-at-least-32-characters-long";
+process.env.DATABASE_URL = "";
+process.env.CLOUDINARY_CLOUD_NAME = "";
+process.env.CLOUDINARY_API_KEY = "";
+process.env.CLOUDINARY_API_SECRET = "";
 
 const { createApp } = await import("../src/server.js");
 const { SiteStore } = await import("../src/store.js");
