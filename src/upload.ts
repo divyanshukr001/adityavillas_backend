@@ -82,10 +82,36 @@ export function createUploadMiddleware(uploadsDir: string = config.uploadsDir) {
   });
 }
 
+function extractCloudinaryError(err: unknown): Error & { status?: number } {
+  const raw = err as {
+    message?: string;
+    http_code?: number;
+    status?: number;
+    error?: { message?: string; http_code?: number };
+  };
+  const msg = raw?.error?.message || raw?.message || "Cloudinary image upload failed.";
+  const code = raw?.status || raw?.http_code || raw?.error?.http_code;
+  const wrapped = new Error(msg) as Error & { status?: number };
+  // Never emit 401 from an upstream storage failure so the owner BFF does not drop the owner session
+  if (code === 401 || code === 403) {
+    wrapped.status = 502;
+  } else if (typeof code === "number" && code >= 400 && code < 600) {
+    wrapped.status = code;
+  }
+  return wrapped;
+}
+
 export function uploadBufferToCloudinary(
   buffer: Buffer,
   settings: CloudinarySettings
 ): Promise<string> {
+  if (!/^[a-zA-Z0-9_-]+$/.test(settings.cloudName)) {
+    const err = new Error(
+      "Invalid CLOUDINARY_CLOUD_NAME format in server configuration. Remove stray characters such as '+' or spaces."
+    ) as Error & { status?: number };
+    err.status = 400;
+    return Promise.reject(err);
+  }
   configureCloudinary(settings);
   return new Promise((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
@@ -95,7 +121,11 @@ export function uploadBufferToCloudinary(
       },
       (err, result) => {
         if (err || !result?.secure_url) {
-          reject(err || new Error("Cloudinary did not return an image URL."));
+          reject(
+            err
+              ? extractCloudinaryError(err)
+              : new Error("Cloudinary did not return an image URL.")
+          );
           return;
         }
         resolve(result.secure_url);

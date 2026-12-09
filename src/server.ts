@@ -117,16 +117,17 @@ export async function createApp(options?: {
   app.use("/api", createPublicRouter(store));
   app.use("/api/owner", createOwnerRouter(store, io, uploadsDir));
 
-  // Error handler for static/multer/cors errors
+  // Error handler for static/multer/cors/upload errors
   app.use(
     (
-      err: Error & { status?: number },
+      err: Error & { status?: number; http_code?: number; error?: { message?: string; http_code?: number } },
       _req: express.Request,
       res: express.Response,
       _next: express.NextFunction
     ) => {
-      const status = err.status || 500;
-      res.status(status).json({ error: err.message || "Internal server error" });
+      const status = err?.status || err?.http_code || err?.error?.http_code || 500;
+      const message = err?.message || err?.error?.message || "Internal server error";
+      res.status(status).json({ error: message });
     }
   );
 
