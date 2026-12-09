@@ -9,6 +9,13 @@ const __dirname = path.dirname(__filename);
 const backendRoot = path.resolve(__dirname, "..");
 
 const isProd = process.env.NODE_ENV === "production";
+const isHostedPlatform =
+  isProd ||
+  Boolean(
+    process.env.RENDER ||
+      process.env.RAILWAY_ENVIRONMENT ||
+      process.env.FLY_APP_NAME
+  );
 
 function resolveDir(envValue: string | undefined, fallbackRelative: string): string {
   if (envValue && envValue.trim().length > 0) {
@@ -37,9 +44,10 @@ if (isProd) {
   if (!ownerPassword && !ownerPasswordHash) {
     throw new Error("OWNER_PASSWORD or OWNER_PASSWORD_HASH must be configured in production.");
   }
-  if (!databaseUrl) {
-    throw new Error("DATABASE_URL (Neon PostgreSQL) must be configured in production.");
-  }
+}
+
+if (isHostedPlatform && !databaseUrl) {
+  throw new Error("DATABASE_URL (Neon PostgreSQL) must be configured in hosted/production environments.");
 }
 
 function parseCorsOrigins(raw: string | undefined): string[] {
